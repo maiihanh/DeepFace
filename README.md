@@ -52,7 +52,7 @@
 
 ## Báo Cáo Bài Tập Lớn
 
-**Tài liệu báo cáo chính thức:** [Mở báo cáo PDF (`report.pdf`)](report.pdf)
+**Tài liệu báo cáo chính thức:** [Mở báo cáo PDF (`report.pdf`)]([Report_final_group12_INS308004_v3.pdf](https://github.com/user-attachments/files/35827885/Report_final_group12_INS308004_v3.pdf))
 
 <table>
   <tr>
