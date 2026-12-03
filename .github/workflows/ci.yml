@@ -1,0 +1,198 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  backend-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install backend dependencies
+        run: pip install -r backend/requirements.txt
+
+      - name: Run backend tests
+        env:
+          PYTHONPATH: backend
+        run: python -m pytest backend/app/tests
+
+  worker-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install worker system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgl1 libglib2.0-0
+
+      - name: Install worker dependencies
+        run: pip install -r worker/requirements.txt
+
+      - name: Run worker tests
+        env:
+          PYTHONPATH: worker
+        run: python -m pytest worker/app/tests
+
+  frontend-builds:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            frontend/user/package-lock.json
+            frontend/admin/package-lock.json
+
+      - name: Build user frontend
+        working-directory: frontend/user
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build admin frontend
+        working-directory: frontend/admin
+        env:
+          VITE_BASE_PATH: /admin/
+        run: |
+          npm ci
+          npm run build
+
+  docker-builds:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Prepare image names
+        id: prepare_images
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          GHCR_OWNER="$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
+          echo "GHCR_IMAGE_PREFIX=ghcr.io/$GHCR_OWNER/facial-recognition-system" >> "$GITHUB_ENV"
+
+          DOCKERHUB_NAMESPACE="$DOCKERHUB_USERNAME"
+          if [ -z "$DOCKERHUB_NAMESPACE" ]; then
+            DOCKERHUB_NAMESPACE="deepface-access"
+          fi
+          DOCKERHUB_NAMESPACE="$(echo "$DOCKERHUB_NAMESPACE" | tr '[:upper:]' '[:lower:]')"
+          echo "DOCKERHUB_NAMESPACE=$DOCKERHUB_NAMESPACE" >> "$GITHUB_ENV"
+          echo "IMAGE_TAG=${GITHUB_SHA}" >> "$GITHUB_ENV"
+          if [ -n "$DOCKERHUB_USERNAME" ] && [ -n "$DOCKERHUB_TOKEN" ]; then
+            echo "PUBLISH_IMAGES=true" >> "$GITHUB_ENV"
+            echo "publish_images=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "PUBLISH_IMAGES=false" >> "$GITHUB_ENV"
+            echo "publish_images=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Validate Docker Hub credentials
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.prepare_images.outputs.publish_images != 'true'
+        run: |
+          echo "Docker Hub publish requires repository secrets DOCKERHUB_USERNAME and DOCKERHUB_TOKEN."
+          exit 1
+
+      - name: Login to Docker Hub
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.prepare_images.outputs.publish_images == 'true'
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: echo "$DOCKERHUB_TOKEN" | docker login -u "$DOCKERHUB_USERNAME" --password-stdin
+
+      - name: Login to GitHub Container Registry
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Build backend image
+        run: |
+          docker build \
+            --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            -t deepface-backend:test \
+            -t "$DOCKERHUB_NAMESPACE/deepface-backend:$IMAGE_TAG" \
+            -t "$DOCKERHUB_NAMESPACE/deepface-backend:latest" \
+            -t "$GHCR_IMAGE_PREFIX/backend:$IMAGE_TAG" \
+            -t "$GHCR_IMAGE_PREFIX/backend:latest" \
+            backend
+
+      - name: Build worker image
+        run: |
+          docker build \
+            --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            -t deepface-worker:test \
+            -t "$DOCKERHUB_NAMESPACE/deepface-worker:$IMAGE_TAG" \
+            -t "$DOCKERHUB_NAMESPACE/deepface-worker:latest" \
+            -t "$GHCR_IMAGE_PREFIX/worker:$IMAGE_TAG" \
+            -t "$GHCR_IMAGE_PREFIX/worker:latest" \
+            worker
+
+      - name: Build user frontend image
+        run: |
+          docker build \
+            --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            -t deepface-frontend-user:test \
+            -t "$DOCKERHUB_NAMESPACE/deepface-frontend-user:$IMAGE_TAG" \
+            -t "$DOCKERHUB_NAMESPACE/deepface-frontend-user:latest" \
+            -t "$GHCR_IMAGE_PREFIX/frontend-user:$IMAGE_TAG" \
+            -t "$GHCR_IMAGE_PREFIX/frontend-user:latest" \
+            frontend/user
+
+      - name: Build admin frontend image
+        run: |
+          docker build \
+            --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            -t deepface-frontend-admin:test \
+            -t "$DOCKERHUB_NAMESPACE/deepface-frontend-admin:$IMAGE_TAG" \
+            -t "$DOCKERHUB_NAMESPACE/deepface-frontend-admin:latest" \
+            -t "$GHCR_IMAGE_PREFIX/frontend-admin:$IMAGE_TAG" \
+            -t "$GHCR_IMAGE_PREFIX/frontend-admin:latest" \
+            frontend/admin
+
+      - name: Publish packages to GitHub Container Registry
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          docker push "$GHCR_IMAGE_PREFIX/backend:$IMAGE_TAG"
+          docker push "$GHCR_IMAGE_PREFIX/backend:latest"
+          docker push "$GHCR_IMAGE_PREFIX/frontend-user:$IMAGE_TAG"
+          docker push "$GHCR_IMAGE_PREFIX/frontend-user:latest"
+          docker push "$GHCR_IMAGE_PREFIX/worker:$IMAGE_TAG"
+          docker push "$GHCR_IMAGE_PREFIX/worker:latest"
+          docker push "$GHCR_IMAGE_PREFIX/frontend-admin:$IMAGE_TAG"
+          docker push "$GHCR_IMAGE_PREFIX/frontend-admin:latest"
+
+      - name: Publish images to Docker Hub
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.prepare_images.outputs.publish_images == 'true'
+        run: |
+          docker push "$DOCKERHUB_NAMESPACE/deepface-backend:$IMAGE_TAG"
+          docker push "$DOCKERHUB_NAMESPACE/deepface-backend:latest"
+          docker push "$DOCKERHUB_NAMESPACE/deepface-worker:$IMAGE_TAG"
+          docker push "$DOCKERHUB_NAMESPACE/deepface-worker:latest"
+          docker push "$DOCKERHUB_NAMESPACE/deepface-frontend-user:$IMAGE_TAG"
+          docker push "$DOCKERHUB_NAMESPACE/deepface-frontend-user:latest"
+          docker push "$DOCKERHUB_NAMESPACE/deepface-frontend-admin:$IMAGE_TAG"
+          docker push "$DOCKERHUB_NAMESPACE/deepface-frontend-admin:latest"
