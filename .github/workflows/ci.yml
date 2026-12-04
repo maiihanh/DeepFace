@@ -106,11 +106,10 @@ jobs:
             echo "publish_images=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Validate Docker Hub credentials
+      - name: Check Docker Hub credentials
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.prepare_images.outputs.publish_images != 'true'
         run: |
-          echo "Docker Hub publish requires repository secrets DOCKERHUB_USERNAME and DOCKERHUB_TOKEN."
-          exit 1
+          echo "::warning::DOCKERHUB_USERNAME / DOCKERHUB_TOKEN secrets are not set. Skipping Docker Hub publish; images are still built and pushed to GitHub Container Registry."
 
       - name: Login to Docker Hub
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.prepare_images.outputs.publish_images == 'true'
